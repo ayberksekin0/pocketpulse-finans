@@ -1,0 +1,1 @@
+import{q as c,r as u}from"./index-CcRh792y.js";function o(e,r=!0){const[s,t]=c(),a=u.useRef(e);a.current=e,u.useEffect(()=>{r&&s.get("yeni")&&(a.current(),t({},{replace:!0}))},[s,r,t])}export{o as u};

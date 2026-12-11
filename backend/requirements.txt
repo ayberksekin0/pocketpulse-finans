@@ -1,0 +1,25 @@
+# Web çatısı ve sunucu
+fastapi>=0.110.0
+uvicorn[standard]>=0.22.0
+python-multipart>=0.0.6        # Swagger "Authorize" (OAuth2 form) girişi için
+
+# Veritabanı ve doğrulama
+sqlalchemy>=2.0.0
+psycopg2-binary>=2.9.6       # PostgreSQL sürücüsü (canlı ortam)
+pydantic>=2.5.0
+email-validator>=2.0.0
+
+# Güvenlik
+python-jose[cryptography]>=3.3.0   # JWT
+bcrypt>=4.0.1                       # şifre hash
+
+# Canlı piyasa verisi (Binance / Yahoo Finance)
+requests>=2.31.0
+
+# Dışa aktarma (Excel ve PDF raporları)
+openpyxl>=3.1.0
+reportlab>=4.0,<4.3          # 4.3+ Python 3.10 ister; Mac'teki Python 3.9 ile uyumlu kalsın
+
+# Test
+httpx>=0.24.0
+pytest>=7.0.0

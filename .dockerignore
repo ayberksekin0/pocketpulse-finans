@@ -1,0 +1,13 @@
+**/venv
+**/__pycache__
+**/*.pyc
+**/node_modules
+frontend/dist
+backend/*.db
+backend/*.db-*
+backend/backups
+*.db
+.env
+.git
+_eski_surum_yedek
+backend/tests
