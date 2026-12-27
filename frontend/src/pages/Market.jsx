@@ -10,9 +10,10 @@ import { LABELS, money, price, timeAgo } from '../utils/format';
 
 const GROUPS = [
   { type: 'FOREX', title: 'Döviz', hint: 'Yabancı paraların Türk lirası karşılığı.' },
-  { type: 'COMMODITY', title: 'Altın ve emtia', hint: 'Altın, gümüş ve petrolün güncel fiyatı.' },
+  { type: 'COMMODITY', title: 'Altın ve emtia', hint: 'Gram, çeyrek, yarım ve tam altın; gümüş ve petrol. Çeyrek, yarım ve tam altında içindeki altının değeri gösterilir, kuyumcu işçiliği dahil değildir.' },
   { type: 'STOCK', title: 'Hisse senetleri', hint: 'Şirket hisselerinin 1 adet fiyatı. Borsa İstanbul fiyatları yaklaşık 15 dk gecikmelidir.' },
   { type: 'CRYPTO', title: 'Kripto paralar', hint: 'Kripto paraların 1 adet fiyatı. Dolar fiyatının altında TL karşılığı yazar.' },
+  { type: 'FUND', title: 'Yatırım fonları', hint: 'TEFAS fonlarının 1 pay fiyatı. Fon fiyatı günde bir kez açıklanır; değişim bir önceki güne göredir.' },
 ];
 
 const TRY_RATE = { USD: 'USDTRY=X', EUR: 'EURTRY=X', GBP: 'GBPTRY=X' };
@@ -32,7 +33,7 @@ function QuoteTile({ q, rates, onOpen }) {
     >
       <span className="flex w-full items-start justify-between gap-2">
         <span className="min-w-0">
-          <span className="block truncate text-[16px] font-semibold text-slate-900">{friendlyName(q)}</span>
+          <span className={`block text-[16px] font-semibold text-slate-900 ${q.asset_type === 'FUND' ? 'line-clamp-2 leading-snug' : 'truncate'}`}>{friendlyName(q)}</span>
           <span className="block text-[12px] leading-5 text-slate-500">{unitText(q)}</span>
         </span>
         <TrendPill value={q.change_24h} />
@@ -50,7 +51,7 @@ function QuoteTile({ q, rates, onOpen }) {
       </span>
 
       <span className="mt-2 block text-[13px] text-slate-600">
-        {d === 'flat' ? 'Dünden bu yana değişmedi' : <>Dünden bu yana <SignedMoney value={changeAmount} currency={q.currency} decimals={Math.abs(changeAmount) < 1 ? 4 : 2} className="font-semibold" /> {d === 'up' ? 'arttı' : 'azaldı'}</>}
+        {d === 'flat' ? 'Dünden bu yana değişmedi' : <>Dünden bu yana <SignedMoney value={changeAmount} currency={q.currency} decimals={q.asset_type === 'FUND' ? 6 : Math.abs(changeAmount) < 1 ? 4 : 2} className="font-semibold" /> {d === 'up' ? 'arttı' : 'azaldı'}</>}
       </span>
 
       <span className="mt-auto flex w-full items-center justify-between gap-2 pt-3 text-[12px] text-slate-400">

@@ -70,6 +70,8 @@ def fake_sources(monkeypatch):
     monkeypatch.setattr(market, "MARKET_OFFLINE", False)
     monkeypatch.setattr(history, "MARKET_OFFLINE", False)
     monkeypatch.setattr(market.requests, "get", fake_get)
+    # TEFAS: bu testlerde fon yok (fon testleri kendi sahte cevabını kurar)
+    monkeypatch.setattr(market.requests, "post", lambda *a, **k: FakeResponse(200, {"resultList": []}))
     market.reset_state_for_tests()
     history.reset_state_for_tests()
     yield calls
@@ -191,3 +193,138 @@ def test_alert_with_turkish_name_stores_real_symbol(client, user):
     res = client.post("/api/alerts", json={"symbol": "altın", "condition": "BELOW", "target_price": round(gram - 50, 2)},
                       headers=user.headers)
     assert res.status_code == 201 and res.json()["symbol"] == "GRAMALTIN"
+
+
+# ---------------------------------------------------------------- Çeyrek/yarım/tam altın ve TEFAS fonları
+def _tefas_rows(code, n=6):
+    from datetime import date, timedelta
+    base = {"TZL": 0.1400, "ZBJ": 2.5000}[code]
+    return [{"tarih": (date.today() - timedelta(days=n - 1 - i)).isoformat(), "fonKodu": code,
+             "fonUnvan": "ZİRAAT PORTFÖY TEST FONU", "fiyat": round(base * (1 + 0.001 * i), 6)} for i in range(n)]
+
+
+@pytest.fixture()
+def fake_tefas(monkeypatch, fake_sources):
+    calls = []
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        calls.append((url, json))
+        assert url == market.TEFAS_URL
+        assert json["periyod"] in (1, 3, 6, 12, 36, 60)
+        code = json["fonKodu"]
+        if code not in ("TZL", "ZBJ"):
+            return FakeResponse(200, {"resultList": []})
+        return FakeResponse(200, {"resultList": list(reversed(_tefas_rows(code)))})  # sıralı gelmese de olur
+
+    monkeypatch.setattr(market.requests, "post", fake_post)
+    yield calls
+
+
+def test_gold_coins_are_derived_from_gram_gold(client, fake_sources):
+    gram = client.get("/api/market/quote", params={"symbol": "GRAMALTIN"}).json()["price"]
+    for name, sym, grams in (("çeyrek", "CEYREKALTIN", 1.754), ("yarım altın", "YARIMALTIN", 3.508), ("tam", "TAMALTIN", 7.016)):
+        body = client.get("/api/market/quote", params={"symbol": name}).json()
+        assert body["symbol"] == sym and body["currency"] == "TRY"
+        assert body["price"] == pytest.approx(gram * grams * 0.916, rel=1e-3)
+
+
+def test_gold_coin_history_scales_gram_series(client, fake_sources):
+    gram = client.get("/api/market/history", params={"symbol": "GRAMALTIN", "range": "1y"}).json()
+    coin = client.get("/api/market/history", params={"symbol": "CEYREKALTIN", "range": "1y"}).json()
+    assert coin["first"] == pytest.approx(gram["first"] * 1.754 * 0.916, rel=1e-3)
+
+
+def test_fund_quote_from_tefas(client, fake_tefas):
+    body = client.get("/api/market/quote", params={"symbol": "TZL"}).json()
+    assert body["symbol"] == "TZL.FON" and body["asset_type"] == "FUND" and body["currency"] == "TRY"
+    assert body["price"] == pytest.approx(0.1400 * 1.005, rel=1e-6)
+    assert body["change_24h"] == pytest.approx(0.0995, abs=0.001)
+    assert body["source"] == "TEFAS" and body["price_date"]
+    basak = client.get("/api/market/quote", params={"symbol": "başak"}).json()
+    assert basak["symbol"] == "ZBJ.FON"
+
+
+def test_unknown_fund_code_is_404(client, fake_tefas):
+    assert client.get("/api/market/quote", params={"symbol": "QQQ.FON"}).status_code == 404
+
+
+def test_fund_history_and_what_if(client, fake_tefas):
+    hist = client.get("/api/market/history", params={"symbol": "ZBJ", "range": "1m"}).json()
+    assert hist["symbol"] == "ZBJ.FON" and len(hist["points"]) >= 6
+    res = client.get("/api/market/what-if", params={"symbol": "ZBJ", "amount": 10000, "range": "1m"})
+    assert res.status_code == 200, res.text
+    assert res.json()["value"] == pytest.approx(10000 * 1.005, rel=1e-3)
+
+
+def test_buy_fund_and_coin_as_investments(client, user, fake_tefas):
+    pf = client.post("/api/portfolios", json={"name": "Fon ve altın"}, headers=user.headers).json()
+    fund = client.post("/api/assets", json={"portfolio_id": pf["id"], "symbol": "tzl", "quantity": 100000,
+                                            "unit_price": 0.14}, headers=user.headers)
+    assert fund.status_code == 201, fund.text
+    asset = fund.json()["asset"]
+    assert asset["symbol"] == "TZL.FON" and asset["asset_type"] == "FUND"
+    coin = client.post("/api/assets", json={"portfolio_id": pf["id"], "symbol": "çeyrek altın", "quantity": 2},
+                       headers=user.headers)
+    assert coin.status_code == 201, coin.text
+    assert coin.json()["asset"]["symbol"] == "CEYREKALTIN"
+    summary = client.get(f"/api/portfolios/{pf['id']}", headers=user.headers)
+    assert summary.status_code == 200, summary.text
+
+
+def test_search_finds_coins_and_funds(client, fake_tefas):
+    syms = [q["symbol"] for q in client.get("/api/market/search", params={"q": "çeyrek"}).json()]
+    assert "CEYREKALTIN" in syms
+    syms = [q["symbol"] for q in client.get("/api/market/search", params={"q": "başak"}).json()]
+    assert "ZBJ.FON" in syms
+
+
+# ---------------------------------------------------------------- Adet yerine TL tutarıyla alım / satım
+def test_buy_with_try_amount_fund_whole_units(client, user, fake_tefas):
+    pf = client.post("/api/portfolios", json={"name": "TL ile"}, headers=user.headers).json()
+    price = client.get("/api/market/quote", params={"symbol": "ZBJ"}).json()["price"]
+    res = client.post("/api/assets", json={"portfolio_id": pf["id"], "symbol": "ZBJ", "amount_try": 10000},
+                      headers=user.headers)
+    assert res.status_code == 201, res.text
+    body = res.json()
+    import math
+    assert body["asset"]["quantity"] == math.floor(10000 / price)
+    assert body["transaction"]["amount"] <= 10000 and "10.000,00 TL için" in body["detail"]
+
+
+def test_buy_with_try_amount_usd_crypto_uses_rate(client, user, fake_sources):
+    pf = client.post("/api/portfolios", json={"name": "Kripto TL"}, headers=user.headers).json()
+    btc = client.get("/api/market/quote", params={"symbol": "BTC"}).json()["price"]
+    usd = client.get("/api/market/quote", params={"symbol": "USDTRY=X"}).json()["price"]
+    res = client.post("/api/assets", json={"portfolio_id": pf["id"], "symbol": "BTC", "amount_try": 50000},
+                      headers=user.headers)
+    assert res.status_code == 201, res.text
+    assert res.json()["asset"]["quantity"] == pytest.approx(50000 / usd / btc, rel=1e-6)
+
+
+def test_try_amount_rules(client, user, fake_tefas):
+    pf = client.post("/api/portfolios", json={"name": "Kurallar"}, headers=user.headers).json()
+    both = client.post("/api/assets", json={"portfolio_id": pf["id"], "symbol": "ZBJ", "quantity": 1, "amount_try": 10},
+                       headers=user.headers)
+    assert both.status_code == 422
+    neither = client.post("/api/assets", json={"portfolio_id": pf["id"], "symbol": "ZBJ"}, headers=user.headers)
+    assert neither.status_code == 422
+    too_small = client.post("/api/assets", json={"portfolio_id": pf["id"], "symbol": "ZBJ", "amount_try": 1},
+                            headers=user.headers)
+    assert too_small.status_code == 400 and "1 adet bile" in too_small.json()["detail"]
+
+
+def test_sell_with_try_amount(client, user, fake_tefas):
+    pf = client.post("/api/portfolios", json={"name": "Satış"}, headers=user.headers).json()
+    asset = client.post("/api/assets", json={"portfolio_id": pf["id"], "symbol": "ZBJ", "quantity": 4000},
+                        headers=user.headers).json()["asset"]
+    price = asset["current_price"]
+    part = client.post(f"/api/assets/{asset['id']}/sell", json={"amount_try": 2500}, headers=user.headers)
+    assert part.status_code == 200, part.text
+    import math
+    sold = math.floor(2500 / price)
+    assert part.json()["remaining_quantity"] == 4000 - sold
+    too_much = client.post(f"/api/assets/{asset['id']}/sell", json={"amount_try": 1_000_000}, headers=user.headers)
+    assert too_much.status_code == 400 and "en fazla bu kadar" in too_much.json()["detail"]
+    rest_value = (4000 - sold) * price
+    all_ = client.post(f"/api/assets/{asset['id']}/sell", json={"amount_try": round(rest_value, 2)}, headers=user.headers)
+    assert all_.status_code == 200 and all_.json()["asset_closed"] is True

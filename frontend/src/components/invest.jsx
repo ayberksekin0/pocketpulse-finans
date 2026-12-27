@@ -58,22 +58,40 @@ export function gainWord(v) {
 const FRIENDLY = {
   'USDTRY=X': 'Dolar', 'EURTRY=X': 'Euro', 'GBPTRY=X': 'İngiliz sterlini', 'EURUSD=X': 'Euro / Dolar paritesi',
   GRAMALTIN: 'Gram altın', 'GC=F': 'Ons altın', 'SI=F': 'Gümüş', 'CL=F': 'Ham petrol',
+  CEYREKALTIN: 'Çeyrek altın', YARIMALTIN: 'Yarım altın', TAMALTIN: 'Tam altın',
+  'TZL.FON': 'Ziraat Para Piyasası Fonu (TZL)', 'ZBJ.FON': 'Ziraat Başak Para Piyasası Fonu (ZBJ)',
 };
 const UNIT = {
   'USDTRY=X': '1 doların TL karşılığı', 'EURTRY=X': '1 euronun TL karşılığı', 'GBPTRY=X': '1 sterlinin TL karşılığı',
   'EURUSD=X': '1 euronun dolar karşılığı', GRAMALTIN: '1 gram altının fiyatı', 'GC=F': '1 ons (31,1 g) altın, dolar',
   'SI=F': '1 ons gümüş, dolar', 'CL=F': '1 varil petrol, dolar',
+  CEYREKALTIN: '1 adet, içindeki altının değeri (işçilik hariç)', YARIMALTIN: '1 adet, içindeki altının değeri (işçilik hariç)',
+  TAMALTIN: '1 adet, içindeki altının değeri (işçilik hariç)',
 };
 
+const dayMonth = new Intl.DateTimeFormat('tr-TR', { day: 'numeric', month: 'long' });
+
+/** Fonlarda TEFAS fiyatının günü: "26 Aralık" */
+export function fundDate(q) {
+  if (!q?.price_date) return '';
+  const [y, m, d] = q.price_date.split('-').map(Number);
+  return dayMonth.format(new Date(y, m - 1, d));
+}
+
+export const isFund = (q) => q?.asset_type === 'FUND' || String(q?.symbol || '').endsWith('.FON');
+
 export function friendlyName(q) {
-  return FRIENDLY[q.symbol] || q.name;
+  if (FRIENDLY[q.symbol]) return FRIENDLY[q.symbol];
+  if (isFund(q)) return `${q.name} (${q.symbol.replace('.FON', '')})`;
+  return q.name;
 }
 
 export function unitText(q) {
   if (UNIT[q.symbol]) return UNIT[q.symbol];
   if (q.asset_type === 'STOCK') return q.currency === 'TRY' ? '1 hisse, Borsa İstanbul' : '1 hisse, ABD borsası (dolar)';
   if (q.asset_type === 'CRYPTO') return '1 adet, dolar';
+  if (isFund(q)) return fundDate(q) ? `1 pay, TEFAS ${fundDate(q)} fiyatı` : '1 pay, TEFAS günlük fiyatı';
   return q.currency === 'TRY' ? 'Birim fiyat' : `Birim fiyat (${q.currency})`;
 }
 
-export const KIND = { CRYPTO: 'Kripto para', STOCK: 'Hisse senedi', FOREX: 'Döviz', COMMODITY: 'Altın / emtia' };
+export const KIND = { CRYPTO: 'Kripto para', STOCK: 'Hisse senedi', FOREX: 'Döviz', COMMODITY: 'Altın / emtia', FUND: 'Yatırım fonu' };

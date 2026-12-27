@@ -50,6 +50,7 @@ class AssetType(str, Enum):
     STOCK = "STOCK"
     FOREX = "FOREX"
     COMMODITY = "COMMODITY"
+    FUND = "FUND"          # TEFAS yatırım fonu (ör. para piyasası fonu)
 
 
 class BudgetStatus(str, Enum):

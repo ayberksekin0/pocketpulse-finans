@@ -6,7 +6,7 @@ import {
   Select, Spinner,
 } from '../components/ui';
 import SymbolPicker from '../components/SymbolPicker';
-import { KIND, SignedMoney, TrendPill, direction, gainWord, trendText } from '../components/invest';
+import { KIND, SignedMoney, TrendPill, direction, friendlyName, gainWord, trendText } from '../components/invest';
 import { AnimatedNumber, Sparkline, fireConfetti } from '../components/motion';
 import Treemap from '../components/Treemap';
 import { useMarket, useSpark } from '../context/MarketContext';
@@ -15,7 +15,39 @@ import useApi from '../hooks/useApi';
 import useForm from '../hooks/useForm';
 import { LABELS, money, number, price, timeAgo } from '../utils/format';
 
-const QUICK = ['GRAMALTIN', 'USDTRY=X', 'THYAO.IS', 'ASELS.IS', 'AAPL', 'BTC', 'ETH'];
+const QUICK = ['GRAMALTIN', 'CEYREKALTIN', 'USDTRY=X', 'THYAO.IS', 'AAPL', 'BTC', 'ZBJ'];
+const FX = { USD: 'USDTRY=X', EUR: 'EURTRY=X', GBP: 'GBPTRY=X' };
+// Hisse ve fon payı tam adet alınır/satılır; altın, döviz, kripto küsuratlı olabilir (backend ile aynı kural)
+const WHOLE = new Set(['STOCK', 'FUND']);
+
+/** 1 birim yabancı para kaç TL? (TL için 1) */
+function useTryRate(currency) {
+  const market = useMarket();
+  if (!currency || currency === 'TRY') return 1;
+  return Number(market?.bySymbol?.[FX[currency]]?.price || 0);
+}
+
+/** TL tutarından adet: hisse/fonda aşağı yuvarlanır */
+function qtyForTry(amountTry, unitPrice, rate, assetType) {
+  const unitTry = unitPrice * rate;
+  if (!amountTry || !unitTry) return 0;
+  const raw = amountTry / unitTry;
+  return WHOLE.has(assetType) ? Math.floor(raw + 1e-9) : Math.round(raw * 1e8) / 1e8;
+}
+
+/** "Adet ile" / "TL tutarı ile" seçimi */
+function ModeSwitch({ value, onChange }) {
+  return (
+    <div role="radiogroup" aria-label="Nasıl gireceksiniz?" className="inline-flex rounded-xl bg-slate-100 p-1">
+      {[['try', 'TL tutarı ile'], ['qty', 'Adet ile']].map(([id, label]) => (
+        <button key={id} type="button" role="radio" aria-checked={value === id} onClick={() => onChange(id)}
+          className={`rounded-lg px-3.5 py-1.5 text-[13px] font-semibold transition ${value === id ? 'bg-surface text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-900'}`}>
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 function useQuote(symbol) {
   const [quote, setQuote] = useState(null);
@@ -41,21 +73,30 @@ function useQuote(symbol) {
 
 function BuyForm({ open, onClose, portfolioId, accounts, onSaved, initialSymbol = '' }) {
   const toast = useToast();
-  const form = useForm({ symbol: '', quantity: '', unit_price: '', account_id: '' });
+  const form = useForm({ symbol: '', quantity: '', amount_try: '', unit_price: '', account_id: '' });
+  const [mode, setMode] = useState('try');
   const { quote, status } = useQuote(form.values.symbol);
+  const rate = useTryRate(quote?.currency);
 
-  useEffect(() => { if (open) form.reset({ symbol: initialSymbol, quantity: '', unit_price: '', account_id: '' }); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (open) { form.reset({ symbol: initialSymbol, quantity: '', amount_try: '', unit_price: '', account_id: '' }); setMode('try'); }
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const matching = accounts.filter((a) => quote && a.currency === quote.currency);
   const unit = Number(form.values.unit_price || quote?.price || 0);
-  const totalCost = unit * Number(form.values.quantity || 0);
+  const qty = mode === 'try'
+    ? qtyForTry(Number(form.values.amount_try || 0), unit, rate, quote?.asset_type)
+    : Number(form.values.quantity || 0);
+  const totalCost = unit * qty;
+  const tooSmall = mode === 'try' && Number(form.values.amount_try) > 0 && quote && qty === 0;
 
   const save = (e) => {
     e.preventDefault();
     form.submit((v) => api.post('/assets', {
       portfolio_id: portfolioId,
       symbol: v.symbol.trim(),
-      quantity: Number(v.quantity),
+      quantity: mode === 'qty' ? Number(v.quantity) : null,
+      amount_try: mode === 'try' ? Number(v.amount_try) : null,
       unit_price: v.unit_price ? Number(v.unit_price) : null,
       account_id: v.account_id ? Number(v.account_id) : null,
     }), {
@@ -72,7 +113,7 @@ function BuyForm({ open, onClose, portfolioId, accounts, onSaved, initialSymbol 
       open={open}
       onClose={onClose}
       title="Varlık al"
-      footer={<><Button variant="secondary" onClick={onClose}>Vazgeç</Button><Button type="submit" form="buy-form" loading={form.submitting} disabled={status !== 'ok'}>Satın al</Button></>}
+      footer={<><Button variant="secondary" onClick={onClose}>Vazgeç</Button><Button type="submit" form="buy-form" loading={form.submitting} disabled={status !== 'ok' || tooSmall}>Satın al</Button></>}
     >
       <FormError message={form.formError} />
       <form id="buy-form" onSubmit={save} className="space-y-4">
@@ -93,7 +134,7 @@ function BuyForm({ open, onClose, portfolioId, accounts, onSaved, initialSymbol 
           {status === 'ok' && quote && (
             <div className="flex items-center justify-between gap-2">
               <div>
-                <p className="font-medium text-slate-800">{quote.name} <span className="text-slate-400">({quote.symbol})</span></p>
+                <p className="font-medium text-slate-800">{friendlyName(quote)} <span className="text-slate-400">({quote.symbol})</span></p>
                 <LiveDot live={quote.is_live} label={`${LABELS.source[quote.source] || quote.source}, ${timeAgo(quote.updated_at)}`} />
               </div>
               <div className="text-right">
@@ -103,10 +144,18 @@ function BuyForm({ open, onClose, portfolioId, accounts, onSaved, initialSymbol 
             </div>
           )}
         </div>
+        <ModeSwitch value={mode} onChange={setMode} />
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Miktar" error={form.errors.quantity}>
-            <Input type="number" step="any" min="0" value={form.values.quantity} onChange={form.set('quantity')} error={form.errors.quantity} />
-          </Field>
+          {mode === 'try' ? (
+            <Field label="Kaç TL'lik almak istiyorsunuz?" error={form.errors.amount_try}
+              hint={quote && WHOLE.has(quote.asset_type) ? 'Hisse ve fon payı tam adet alınır; artan küsurat harcanmaz.' : 'Adet sizin yerinize hesaplanır.'}>
+              <Input type="number" step="any" min="0" value={form.values.amount_try} onChange={form.set('amount_try')} placeholder="ör. 10000" error={form.errors.amount_try} />
+            </Field>
+          ) : (
+            <Field label="Kaç adet?" error={form.errors.quantity}>
+              <Input type="number" step="any" min="0" value={form.values.quantity} onChange={form.set('quantity')} error={form.errors.quantity} />
+            </Field>
+          )}
           <Field label={`Birim fiyat${quote ? ` (${quote.currency})` : ''}`} error={form.errors.unit_price} hint="Boş bırakılırsa güncel fiyat kullanılır">
             <Input type="number" step="any" min="0" value={form.values.unit_price} onChange={form.set('unit_price')} placeholder={quote ? String(quote.price) : ''} error={form.errors.unit_price} />
           </Field>
@@ -117,7 +166,14 @@ function BuyForm({ open, onClose, portfolioId, accounts, onSaved, initialSymbol 
             {matching.map((a) => <option key={a.id} value={a.id}>{a.name} ({money(a.balance, a.currency)})</option>)}
           </Select>
         </Field>
-        {totalCost > 0 && quote && <p className="text-sm text-slate-600">Toplam tutar: <b className="num">{money(totalCost, quote.currency)}</b></p>}
+        {tooSmall && <p className="text-sm text-red-600">Bu tutar 1 adete yetmiyor. 1 adet yaklaşık {money(unit * rate, 'TRY')}.</p>}
+        {totalCost > 0 && quote && (
+          <p className="rounded-lg bg-accent-soft px-3 py-2 text-sm text-slate-700">
+            {mode === 'try' && <><b className="num">{number(qty, 8)}</b> adet alınır. </>}
+            Toplam tutar: <b className="num">{money(totalCost, quote.currency)}</b>
+            {quote.currency !== 'TRY' && rate > 0 && <> (yaklaşık <b className="num">{money(totalCost * rate, 'TRY')}</b>)</>}
+          </p>
+        )}
       </form>
     </Modal>
   );
@@ -125,18 +181,29 @@ function BuyForm({ open, onClose, portfolioId, accounts, onSaved, initialSymbol 
 
 function SellForm({ asset, onClose, accounts, onSaved }) {
   const toast = useToast();
-  const form = useForm({ quantity: '', unit_price: '', account_id: '' });
+  const form = useForm({ quantity: '', amount_try: '', unit_price: '', account_id: '' });
+  const [mode, setMode] = useState('try');
+  const rate = useTryRate(asset?.currency);
 
-  useEffect(() => { if (asset) form.reset({ quantity: String(asset.quantity), unit_price: '', account_id: '' }); }, [asset]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (asset) { form.reset({ quantity: String(asset.quantity), amount_try: '', unit_price: '', account_id: '' }); setMode('try'); }
+  }, [asset]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const unit = Number(form.values.unit_price || asset?.current_price || 0);
-  const qty = Number(form.values.quantity || 0);
+  const holdingTry = asset ? asset.quantity * unit * rate : 0;
+  const amountTry = Number(form.values.amount_try || 0);
+  const sellsAll = mode === 'try' && holdingTry > 0 && amountTry >= holdingTry * 0.995 && amountTry <= holdingTry * 1.005;
+  const qty = mode === 'try'
+    ? (sellsAll ? asset.quantity : qtyForTry(amountTry, unit, rate, asset?.asset_type))
+    : Number(form.values.quantity || 0);
+  const overHolding = asset && qty > asset.quantity + 1e-9;
   const estimatedPnl = asset ? (unit - asset.average_buy_price) * qty : 0;
 
   const save = (e) => {
     e.preventDefault();
     form.submit((v) => api.post(`/assets/${asset.id}/sell`, {
-      quantity: Number(v.quantity),
+      quantity: mode === 'qty' ? Number(v.quantity) : null,
+      amount_try: mode === 'try' ? Number(v.amount_try) : null,
       unit_price: v.unit_price ? Number(v.unit_price) : null,
       account_id: v.account_id ? Number(v.account_id) : null,
     }), {
@@ -155,7 +222,7 @@ function SellForm({ asset, onClose, accounts, onSaved }) {
       open={Boolean(asset)}
       onClose={onClose}
       title={`${asset?.name} sat`}
-      footer={<><Button variant="secondary" onClick={onClose}>Vazgeç</Button><Button type="submit" form="sell-form" loading={form.submitting}>Sat</Button></>}
+      footer={<><Button variant="secondary" onClick={onClose}>Vazgeç</Button><Button type="submit" form="sell-form" loading={form.submitting} disabled={overHolding || qty <= 0}>Sat</Button></>}
     >
       <FormError message={form.formError} />
       {asset && (
@@ -163,10 +230,24 @@ function SellForm({ asset, onClose, accounts, onSaved }) {
           <p className="rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-600">
             Elinizde <b>{number(asset.quantity, 8)}</b> adet var. Ortalama maliyet <b>{price(asset.average_buy_price, asset.currency, asset.asset_type)}</b>, güncel fiyat <b>{price(asset.current_price, asset.currency, asset.asset_type)}</b>
           </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <ModeSwitch value={mode} onChange={setMode} />
+            <button type="button" className="text-[13px] font-semibold text-accent hover:underline"
+              onClick={() => { setMode('qty'); form.setValues((v) => ({ ...v, quantity: String(asset.quantity) })); }}>
+              Tümünü sat
+            </button>
+          </div>
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Satılacak miktar" error={form.errors.quantity}>
-              <Input type="number" step="any" min="0" value={form.values.quantity} onChange={form.set('quantity')} error={form.errors.quantity} />
-            </Field>
+            {mode === 'try' ? (
+              <Field label="Kaç TL'lik satmak istiyorsunuz?" error={form.errors.amount_try}
+                hint={`Elinizdekinin bugünkü değeri yaklaşık ${money(holdingTry, 'TRY')}`}>
+                <Input type="number" step="any" min="0" value={form.values.amount_try} onChange={form.set('amount_try')} placeholder="ör. 2500" error={form.errors.amount_try} />
+              </Field>
+            ) : (
+              <Field label="Kaç adet satılacak?" error={form.errors.quantity}>
+                <Input type="number" step="any" min="0" value={form.values.quantity} onChange={form.set('quantity')} error={form.errors.quantity} />
+              </Field>
+            )}
             <Field label={`Satış fiyatı (${asset.currency})`} error={form.errors.unit_price} hint="Boş bırakılırsa güncel fiyat">
               <Input type="number" step="any" min="0" value={form.values.unit_price} onChange={form.set('unit_price')} placeholder={String(asset.current_price)} error={form.errors.unit_price} />
             </Field>
@@ -177,8 +258,11 @@ function SellForm({ asset, onClose, accounts, onSaved }) {
               {accounts.filter((a) => a.currency === asset.currency).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
             </Select>
           </Field>
-          {qty > 0 && (
-            <p className="text-sm text-slate-600">
+          {overHolding && <p className="text-sm text-red-600">Bu tutar elinizdekinden fazla. En fazla yaklaşık {money(holdingTry, 'TRY')} satabilirsiniz.</p>}
+          {mode === 'try' && amountTry > 0 && qty === 0 && <p className="text-sm text-red-600">Bu tutar 1 adete yetmiyor.</p>}
+          {qty > 0 && !overHolding && (
+            <p className="rounded-lg bg-accent-soft px-3 py-2 text-sm text-slate-700">
+              {mode === 'try' && <><b className="num">{number(qty, 8)}</b> adet satılır{sellsAll ? ' (tamamı)' : ''}, tutar <b className="num">{money(qty * unit * rate, 'TRY')}</b>. </>}
               Bu satışta tahmini {estimatedPnl >= 0 ? 'kazancınız' : 'kaybınız'}: <b><SignedMoney value={estimatedPnl} currency={asset.currency} /></b>
             </p>
           )}
@@ -319,7 +403,7 @@ function AssetCard({ a, onSell, onOpen }) {
             bugün <b className={`num font-semibold ${trendText(a.current_price - a.average_buy_price)}`}>{price(a.current_price, a.currency, a.asset_type)}</b>
           </p>
           <p className="flex items-center gap-1.5">
-            Son 24 saatte <TrendPill value={a.change_24h} size="sm" />
+            {a.asset_type === 'FUND' ? 'Bir önceki güne göre' : 'Son 24 saatte'} <TrendPill value={a.change_24h} size="sm" />
             {a.price_source === 'COST' && <span className="text-saffron-600">Güncel fiyat alınamadı, alış fiyatı gösteriliyor</span>}
           </p>
         </div>
@@ -455,7 +539,7 @@ export default function Investments() {
                   ))}
                 </div>
                 <p className="mt-4 text-xs text-slate-500">
-                  Tutarlar Türk lirasıdır; dolar bazlı varlıklar güncel kurla çevrilir. Fiyatlar Binance ve Yahoo Finance'ten gelir
+                  Tutarlar Türk lirasıdır; dolar bazlı varlıklar güncel kurla çevrilir. Fiyatlar Binance, Yahoo Finance ve TEFAS'tan (fonlar) gelir
                   (Borsa İstanbul ~15 dk gecikmeli) ve sayfa her dakika kendiliğinden güncellenir.
                 </p>
               </div>

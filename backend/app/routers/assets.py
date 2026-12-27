@@ -3,6 +3,7 @@ Yatırım Varlığı Uç Noktaları  –  /api/assets
 Alım (POST /api/assets) ve satış (POST /api/assets/{id}/sell) işlemleri otomatik olarak
 işlem defterine BUY / SELL kaydı ekler.
 """
+import math
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, Query, Response, status
@@ -18,11 +19,45 @@ from backend.app.services import accounts as account_service
 from backend.app.services import transactions as tx_service
 from backend.app.services.common import get_owned_or_404, money, now_local
 from backend.app.services.investments import to_asset_response
-from backend.app.services.market import get_quote
+from backend.app.services.market import get_quote, get_rate_to_base
 
 router = APIRouter(prefix="/api/assets", tags=["Yatırım Varlıkları"], responses=AUTH_ERRORS)
 
 EPSILON = 1e-9
+# Hisse senedi ve yatırım fonu payı tam adet alınıp satılır; altın, döviz ve kripto küsuratlı olabilir.
+WHOLE_UNIT_TYPES = {"STOCK", "FUND"}
+
+
+def _try_rate(currency: str) -> float:
+    try:
+        return get_rate_to_base(currency)
+    except ValueError:
+        raise BusinessRuleError(f"{currency} için güncel kur alınamadı; lütfen adet girin.")
+
+
+def _quantity_for_amount(amount_try: float, unit_price: float, currency: str, asset_type: str) -> float:
+    """TL tutarını adede çevirir. Tam adet türlerinde aşağı yuvarlar (artan para kullanılmaz)."""
+    unit_try = unit_price * _try_rate(currency)
+    raw = amount_try / unit_try
+    if asset_type in WHOLE_UNIT_TYPES:
+        qty = float(math.floor(raw + 1e-9))
+        if qty < 1:
+            raise BusinessRuleError(
+                f"{tl(amount_try)} ile 1 adet bile alınamaz; 1 adetin fiyatı yaklaşık {tl(unit_try)}.")
+        return qty
+    return round(raw, 8)
+
+
+def qty_text(value: float) -> str:
+    """Adedi Türkçe biçimde yazar: 3776 → '3.776', 0.00142741 → '0,00142741'."""
+    whole, _, frac = f"{value:.8f}".rstrip("0").rstrip(".").partition(".")
+    whole = f"{int(whole):,}".replace(",", ".")
+    return f"{whole},{frac}" if frac else whole
+
+
+def tl(value: float) -> str:
+    text = f"{value:,.2f}".replace(",", "_").replace(".", ",").replace("_", ".")
+    return f"{text} TL"
 
 
 def _get_asset(db: Session, user: models.User, asset_id: int) -> models.Asset:
@@ -69,6 +104,8 @@ def buy_asset(data: schemas.AssetBuy, db: Session = Depends(get_db),
       `yeni_ort = (Q_eski × P_eski + Q_yeni × P_yeni) / (Q_eski + Q_yeni)`
     - İşlem defterine otomatik **BUY** kaydı düşülür
     - `account_id` verilirse tutar o hesaptan düşülür (aynı para birimi ve yeterli bakiye gerekir → **400**)
+    - Adet yerine `amount_try` (TL tutarı) verilebilir: adet = tutar ÷ (birim fiyat × kur). Hisse ve fonlarda
+      tam adete aşağı yuvarlanır; tutar 1 adete yetmezse → **400**. İkisi birden ya da hiçbiri verilmezse → **422**
     """
     portfolio = get_owned_or_404(db, models.Portfolio, data.portfolio_id, current_user, "Portföy")
     quote = get_quote(data.symbol)
@@ -78,32 +115,38 @@ def buy_asset(data: schemas.AssetBuy, db: Session = Depends(get_db),
     symbol, currency = quote["symbol"], quote["currency"]
     unit_price = data.unit_price or float(quote["price"])
     account = _payment_account(db, current_user, data.account_id, currency)
+    quantity = data.quantity
+    if quantity is None:  # adet yerine TL tutarı girildi
+        quantity = _quantity_for_amount(data.amount_try, unit_price, currency, quote["asset_type"])
 
     asset = db.query(models.Asset).filter(
         models.Asset.portfolio_id == portfolio.id, models.Asset.symbol == symbol
     ).first()
     if asset:
-        total_qty = asset.quantity + data.quantity
-        asset.average_buy_price = (asset.quantity * asset.average_buy_price + data.quantity * unit_price) / total_qty
+        total_qty = asset.quantity + quantity
+        asset.average_buy_price = (asset.quantity * asset.average_buy_price + quantity * unit_price) / total_qty
         asset.quantity = round(total_qty, 8)
         if data.name:
             asset.name = data.name
-        detail = f"{symbol} pozisyonuna {data.quantity} adet eklendi; ortalama maliyet güncellendi."
+        detail = f"{asset.name}: {qty_text(quantity)} adet eklendi; ortalama maliyet güncellendi."
     else:
         asset = models.Asset(
             portfolio_id=portfolio.id, user_id=current_user.id, symbol=symbol,
             name=(data.name or quote["name"])[:100], asset_type=quote["asset_type"], currency=currency,
-            quantity=data.quantity, average_buy_price=unit_price,
+            quantity=quantity, average_buy_price=unit_price,
         )
         db.add(asset)
-        detail = f"{symbol} portföye eklendi."
+        detail = f"{asset.name} portföye eklendi ({qty_text(quantity)} adet)."
 
     tx = models.Transaction(
         user_id=current_user.id, transaction_type="BUY", portfolio_id=portfolio.id,
-        account_id=account.id if account else None, symbol=symbol, quantity=data.quantity,
-        unit_price=unit_price, amount=money(data.quantity * unit_price), currency=currency,
+        account_id=account.id if account else None, symbol=symbol, quantity=quantity,
+        unit_price=unit_price, amount=money(quantity * unit_price), currency=currency,
         transaction_date=now_local(), description=f"{asset.name} ({symbol}) alımı",
     )
+    if data.amount_try is not None:
+        spent = quantity * unit_price * _try_rate(currency)
+        detail += f" {tl(data.amount_try)} için {qty_text(quantity)} adet alındı; ödenen tutar {tl(spent)}."
     db.add(tx)
     if account is not None:
         account_service.ensure_balance_allowed(db, account)
@@ -150,29 +193,42 @@ def sell_asset(asset_id: int, data: schemas.AssetSell, db: Session = Depends(get
     - Gerçekleşen kâr/zarar: `(satış fiyatı − ortalama maliyet) × satılan miktar`
     - Tamamı satılırsa varlık portföyden kaldırılır
     - `account_id` verilirse satış tutarı o hesaba eklenir
+    - Adet yerine `amount_try` (TL tutarı) verilebilir; hisse ve fonlarda tam adete aşağı yuvarlanır.
+      Tutar eldekinin değerini aşarsa → **400**
     """
     asset = _get_asset(db, current_user, asset_id)
-    if data.quantity > asset.quantity + EPSILON:
-        raise BusinessRuleError(
-            f"Yetersiz miktar: portföyünüzde {asset.quantity:g} adet {asset.symbol} var, {data.quantity:g} adet satılamaz."
-        )
     unit_price = data.unit_price
     if unit_price is None:
         quote = get_quote(asset.symbol)
         if quote is None:
             raise BusinessRuleError("Güncel fiyat alınamadı; lütfen satış fiyatını (unit_price) girin.")
         unit_price = float(quote["price"])
+    quantity = data.quantity
+    if quantity is None:  # adet yerine TL tutarı girildi
+        value = asset.quantity * unit_price * _try_rate(asset.currency)
+        if value * 0.995 <= data.amount_try <= value * 1.005:
+            quantity = asset.quantity  # tutar eldekinin değerine eşitse (yuvarlama payıyla) tamamı satılır
+        else:
+            quantity = _quantity_for_amount(data.amount_try, unit_price, asset.currency, asset.asset_type)
+        if quantity > asset.quantity + EPSILON:
+            raise BusinessRuleError(
+                f"Elinizdeki {qty_text(asset.quantity)} adet {asset.name} bugün yaklaşık {tl(value)} ediyor; "
+                f"en fazla bu kadar satabilirsiniz.")
+    if quantity > asset.quantity + EPSILON:
+        raise BusinessRuleError(
+            f"Yetersiz miktar: portföyünüzde {asset.quantity:g} adet {asset.symbol} var, {quantity:g} adet satılamaz."
+        )
     account = _payment_account(db, current_user, data.account_id, asset.currency)
 
-    realized = (unit_price - asset.average_buy_price) * data.quantity
+    realized = (unit_price - asset.average_buy_price) * quantity
     tx = models.Transaction(
         user_id=current_user.id, transaction_type="SELL", portfolio_id=asset.portfolio_id,
-        account_id=account.id if account else None, symbol=asset.symbol, quantity=data.quantity,
-        unit_price=unit_price, amount=money(data.quantity * unit_price), currency=asset.currency,
+        account_id=account.id if account else None, symbol=asset.symbol, quantity=quantity,
+        unit_price=unit_price, amount=money(quantity * unit_price), currency=asset.currency,
         transaction_date=now_local(), description=data.description or f"{asset.name} ({asset.symbol}) satışı",
     )
     db.add(tx)
-    remaining = round(asset.quantity - data.quantity, 8)
+    remaining = round(asset.quantity - quantity, 8)
     closed = remaining <= EPSILON
     if closed:
         db.delete(asset)
