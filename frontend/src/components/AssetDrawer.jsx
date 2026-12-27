@@ -9,7 +9,7 @@ import { useMarket } from '../context/MarketContext';
 import { useChartColors } from '../context/ThemeContext';
 import useApi from '../hooks/useApi';
 import { money, number, price, timeAgo, toDateInput } from '../utils/format';
-import { SignedMoney, TrendPill, direction, friendlyName, unitText } from './invest';
+import { SignedMoney, TrendPill, direction, friendlyName, fundDate, isFund, unitText } from './invest';
 import { AnimatedNumber, fireConfetti } from './motion';
 import { LiveDot, Spinner } from './ui';
 import PastDateInput, { dayLabel, isValidPastDate } from './PastDateInput';
@@ -30,10 +30,10 @@ const fmt = {
 const full = new Intl.DateTimeFormat('tr-TR', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 const dayOnly = new Intl.DateTimeFormat('tr-TR', { day: 'numeric', month: 'long', year: 'numeric' });
 
-export function RangeTabs({ value, onChange, dark = false }) {
+export function RangeTabs({ value, onChange, dark = false, hide = [] }) {
   return (
     <div role="tablist" aria-label="Zaman aralığı" className={`inline-flex rounded-xl p-1 ${dark ? 'bg-white/10' : 'bg-slate-100'}`}>
-      {RANGES.map((r) => (
+      {RANGES.filter((r) => !hide.includes(r.id)).map((r) => (
         <button key={r.id} role="tab" aria-selected={value === r.id} onClick={() => onChange(r.id)}
           title={r.long}
           className={`num min-w-[44px] rounded-lg px-3 py-1.5 text-[13px] font-semibold transition ${value === r.id
@@ -151,7 +151,9 @@ function WhatIf({ symbol, range, name }) {
 export default function AssetDrawer({ symbol, onClose }) {
   const market = useMarket();
   const navigate = useNavigate();
-  const [range, setRange] = useState('1d');
+  // Fon fiyatı günde bir açıklanır: grafik 1 aylıkla açılır, "1 gün" sekmesi gösterilmez
+  const fundSymbol = String(symbol).endsWith('.FON');
+  const [range, setRange] = useState(fundSymbol ? '1m' : '1d');
   const fallback = useApi(market?.bySymbol?.[symbol] ? null : '/market/quote', { params: { symbol } });
   const q = market?.bySymbol?.[symbol] || fallback.data;
   const hist = useApi('/market/history', { params: { symbol, range } });
@@ -200,19 +202,19 @@ export default function AssetDrawer({ symbol, onClose }) {
                   <AnimatedNumber value={q.price} format={(v) => price(v, q.currency, q.asset_type)} flash />
                 </p>
                 <p className="mt-2 flex items-center gap-2 text-[13px] text-slate-500">
-                  <TrendPill value={q.change_24h} /> son 24 saatte
+                  <TrendPill value={q.change_24h} /> {isFund(q) ? 'bir önceki güne göre' : 'son 24 saatte'}
                 </p>
               </div>
-              <LiveDot live={q.is_live} label={q.is_live ? `Canlı, ${timeAgo(q.updated_at)}` : 'Son bilinen fiyat'} />
+              <LiveDot live={q.is_live} label={isFund(q) ? (fundDate(q) ? `TEFAS, ${fundDate(q)} fiyatı` : 'TEFAS günlük fiyatı') : q.is_live ? `Canlı, ${timeAgo(q.updated_at)}` : 'Son bilinen fiyat'} />
             </div>
           )}
 
           <section>
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-              <RangeTabs value={range} onChange={setRange} />
+              <RangeTabs value={range} onChange={setRange} hide={fundSymbol ? ['1d'] : []} />
               {h && (
                 <p className="text-[14px] text-slate-600">
-                  Son {rangeLabel}: <SignedMoney value={h.change_amount} currency={q?.currency || 'TRY'} decimals={Math.abs(h.change_amount) < 1 ? 4 : 2} className="font-semibold" />{' '}
+                  Son {rangeLabel}: <SignedMoney value={h.change_amount} currency={q?.currency || 'TRY'} decimals={fundSymbol ? 6 : Math.abs(h.change_amount) < 1 ? 4 : 2} className="font-semibold" />{' '}
                   <TrendPill value={h.change_percent} size="sm" />
                 </p>
               )}

@@ -26,7 +26,7 @@ geldiği için **Node.js gerekmez**.
 | `./run.sh` | Siteyi başlatır (web + API aynı adreste) |
 | `./run.sh dev` | Geliştirme modu: API (8001, otomatik yeniden yükleme) + frontend (http://localhost:5173, anlık güncelleme) |
 | `./run.sh build` | Frontend'i yeniden derler (`frontend/dist`) |
-| `./run.sh test` | 71 otomatik backend testini çalıştırır |
+| `./run.sh test` | 78 otomatik backend testini çalıştırır |
 | `./run.sh reset` | Veritabanını sıfırlar, demo verileri bugünün tarihine göre yükler |
 
 ### Hazır hesaplar
@@ -55,7 +55,7 @@ Sunum adımları için: **[SUNUM_REHBERI.md](SUNUM_REHBERI.md)**
 | Frontend: veri okuma, ekleme, güncelleme, silme | Tüm modüllerde liste + form (modal) + düzenleme + silme onayı |
 | Frontend: hata/başarı gösterimi | Bildirimler (toast), form üstü hata kutusu, alan altı doğrulama mesajları |
 | Frontend: oturum yönetimi | Token saklanır, sayfa yenilense de oturum sürer; süresi dolunca otomatik çıkış ve uyarı; korumalı sayfalar |
-| Tüm işlevler çalışır | 71 backend testi + tarayıcıda uçtan uca test (tüm sayfalar, CRUD, hata senaryoları, mobil görünüm) |
+| Tüm işlevler çalışır | 78 backend testi + tarayıcıda uçtan uca test (tüm sayfalar, CRUD, hata senaryoları, mobil görünüm) |
 
 ---
 
@@ -101,6 +101,8 @@ Sunum adımları için: **[SUNUM_REHBERI.md](SUNUM_REHBERI.md)**
 - **Akıllı içgörüler** (`GET /api/dashboard/insights`): bütçe riski, geçen aya göre kategori değişimi, tasarruf oranı,
   gecikebilecek hedef, portföy yoğunlaşması, en çok harcanan gün, ayın en büyük harcaması. Kurallarla üretilir.
 - **Hedef halkaları:** dolan halka ve "bu hızla X tarihinde ulaşırsınız" tahmini (`projected_completion_date`, `on_track`).
+- **Çeyrek, yarım ve tam altın**: gram altından hesaplanır (22 ayar; 1,754 g / 3,508 g / 7,016 g × 0,916 has altın). Gösterilen değer sikkenin içindeki altının değeridir; kuyumcu işçiliği dahil değildir.
+- **Yatırım fonları (TEFAS)**: fon kodu ya da adıyla eklenir (ör. `TZL`, `ZBJ`, "başak"). Fiyat TEFAS'ın `api/funds/fonFiyatBilgiGetir` adresinden günde bir kez açıklanan fiyattır; sunucu 30 dakikada bir kontrol eder. Herhangi bir 3 harfli TEFAS fon kodu da çalışır.
 - **Sembol arama** (`/api/market/search?q=`): "dolar", "altın", "bitcoin", "thy", "apple" gibi Türkçe/günlük adlar ve `.IS` eki yazılmamış BIST kodları (THYAO → THYAO.IS) tanınır; formlarda yazarken öneri listesi açılır.
 - **Fiyat alarmları** (`/api/alerts`): arka plan görevi 15 sn'de bir kontrol eder; gerçekleşince üstteki zil sallanır.
 - **Excel ve PDF** (`/api/reports/export/...`): Excel'de özet sayfası gerçek formüllerle (SUMIFS) hesaplanır;
@@ -128,7 +130,7 @@ PocketPulse/
 │   │   ├── routers/           # HTTP katmanı (her modül bir dosya)
 │   │   └── services/          # İş mantığı: bakiye, bütçe, hedef, yatırım, rapor,
 │   │                          #   market (canlı fiyat), scheduler (arka plan), backup (yedek)
-│   ├── tests/                 # 71 otomatik test
+│   ├── tests/                 # 78 otomatik test
 │   └── requirements.txt
 ├── frontend/
 │   ├── src/
@@ -244,7 +246,7 @@ imaj yeniden derlense de kaybolmaz.
 ```bash
 ./run.sh test
 ```
-71 test; geçici veritabanıyla çalışır, gerçek verilerinize dokunmaz. Kayıt/giriş, 401/403/404/409/422/429,
+78 test; geçici veritabanıyla çalışır, gerçek verilerinize dokunmaz. Kayıt/giriş, 401/403/404/409/422/429,
 bakiye ve limit kuralları, transfer, bütçe uyarıları, hedefler, yatırım hesapları, raporlar, yönetici işlemleri,
 yedekleme ve **canlı piyasa servisi** (Binance/Yahoo yanıtları taklit edilerek: toplu istek, kalıcılık,
 gram altın hesabı, bağlantı kesintisi) test edilir.

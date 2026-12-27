@@ -503,10 +503,20 @@ class PortfolioDetailResponse(PortfolioResponse):
 
 
 # ================================================================= ASSETS
+def _quantity_or_amount(model):
+    """Adet ya da TL tutarından yalnızca biri verilmelidir."""
+    if (model.quantity is None) == (model.amount_try is None):
+        raise ValueError("Adet (quantity) ya da TL tutarı (amount_try) alanlarından yalnızca birini girin.")
+    return model
+
+
 class AssetBuy(BaseModel):
     portfolio_id: int
     symbol: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30)]
-    quantity: Annotated[float, Field(gt=0)]
+    quantity: Optional[Annotated[float, Field(gt=0)]] = Field(None, description="Alınacak adet (ya da amount_try)")
+    amount_try: Optional[Annotated[float, Field(gt=0, le=1_000_000_000)]] = Field(
+        None, description="Adet yerine toplam TL tutarı: adet sistem tarafından hesaplanır "
+                          "(hisse ve fonlarda tam adet, altın/döviz/kriptoda küsuratlı)")
     unit_price: Optional[Annotated[float, Field(gt=0)]] = Field(
         None, description="Boş bırakılırsa güncel piyasa fiyatı kullanılır"
     )
@@ -515,9 +525,12 @@ class AssetBuy(BaseModel):
         None, description="Verilirse ödeme bu hesaptan düşülür (hesap ile varlık para birimi aynı olmalı)"
     )
 
-    model_config = ConfigDict(json_schema_extra={"examples": [{
-        "portfolio_id": 2, "symbol": "THYAO.IS", "quantity": 10, "unit_price": 310.5,
-    }]})
+    model_config = ConfigDict(json_schema_extra={"examples": [
+        {"portfolio_id": 2, "symbol": "THYAO.IS", "quantity": 10, "unit_price": 310.5},
+        {"portfolio_id": 2, "symbol": "ZBJ", "amount_try": 10000},
+    ]})
+
+    check_quantity_or_amount = model_validator(mode="after")(_quantity_or_amount)
 
 
 class AssetUpdate(BaseModel):
@@ -526,14 +539,18 @@ class AssetUpdate(BaseModel):
 
 
 class AssetSell(BaseModel):
-    quantity: Annotated[float, Field(gt=0)]
+    quantity: Optional[Annotated[float, Field(gt=0)]] = Field(None, description="Satılacak adet (ya da amount_try)")
+    amount_try: Optional[Annotated[float, Field(gt=0, le=1_000_000_000)]] = Field(
+        None, description="Adet yerine satılacak toplam TL tutarı")
     unit_price: Optional[Annotated[float, Field(gt=0)]] = Field(
         None, description="Boş bırakılırsa güncel piyasa fiyatı kullanılır"
     )
     account_id: Optional[int] = Field(None, description="Verilirse satış tutarı bu hesaba eklenir")
     description: Optional[Text255] = None
 
-    model_config = ConfigDict(json_schema_extra={"examples": [{"quantity": 5, "unit_price": 330}]})
+    model_config = ConfigDict(json_schema_extra={"examples": [{"quantity": 5, "unit_price": 330}, {"amount_try": 2500}]})
+
+    check_quantity_or_amount = model_validator(mode="after")(_quantity_or_amount)
 
 
 class AssetTradeResponse(BaseModel):
@@ -559,6 +576,7 @@ class MarketQuote(BaseModel):
     source: str
     is_live: bool
     updated_at: str
+    price_date: Optional[str] = Field(None, description="Fonlarda TEFAS'ın açıkladığı fiyatın günü (YYYY-MM-DD)")
 
 
 class HistoryPoint(BaseModel):

@@ -22,7 +22,7 @@ export function money(value, currency = 'TRY', { decimals } = {}) {
  */
 export function price(value, currency = 'USD', assetType) {
   const v = Math.abs(Number(value ?? 0));
-  const decimals = (v > 0 && v < 1) || assetType === 'FOREX' ? 4 : 2;
+  const decimals = assetType === 'FUND' ? 6 : (v > 0 && v < 1) || assetType === 'FOREX' ? 4 : 2;
   return money(value, currency, { decimals });
 }
 
@@ -85,12 +85,12 @@ export const MONTHS = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', '
 export const LABELS = {
   accountType: { CASH: 'Nakit', BANK: 'Banka', SAVINGS: 'Birikim', CREDIT_CARD: 'Kredi Kartı' },
   txType: { INCOME: 'Gelir', EXPENSE: 'Gider', TRANSFER: 'Transfer', BUY: 'Alış', SELL: 'Satış' },
-  assetType: { CRYPTO: 'Kripto', STOCK: 'Hisse', FOREX: 'Döviz', COMMODITY: 'Emtia / Altın' },
+  assetType: { CRYPTO: 'Kripto', STOCK: 'Hisse', FOREX: 'Döviz', COMMODITY: 'Emtia / Altın', FUND: 'Yatırım fonu' },
   budgetStatus: { NORMAL: 'Normal', WARNING: 'Uyarı', EXCEEDED: 'Aşıldı' },
   goalStatus: { ACTIVE: 'Devam ediyor', COMPLETED: 'Tamamlandı', OVERDUE: 'Süresi geçti' },
   role: { USER: 'Kullanıcı', ADMIN: 'Yönetici' },
   source: {
-    BINANCE: 'Binance', YAHOO_FINANCE: 'Yahoo Finance', DERIVED: 'Hesaplanan',
+    BINANCE: 'Binance', YAHOO_FINANCE: 'Yahoo Finance', TEFAS: 'TEFAS', DERIVED: 'Hesaplanan',
     OFFLINE_REFERENCE: 'Referans (çevrimdışı)', COST: 'Maliyet fiyatı',
   },
 };

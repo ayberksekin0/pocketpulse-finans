@@ -5,6 +5,8 @@ Kaynaklar (API anahtarı gerektirmez):
   • Kripto paralar         → Binance (tek toplu istekle tüm kriptolar)
   • Döviz / altın / hisse  → Yahoo Finance (BIST hisseleri ~15 dk gecikmelidir)
   • Gram altın (TL)        → ons altın × USD/TRY ÷ 31,1035 (türetilmiş)
+  • Çeyrek / yarım / tam   → gram altın × sikkedeki has altın miktarı (22 ayar; işçilik hariç)
+  • Yatırım fonları        → TEFAS (tefas.gov.tr; günlük fiyat, ör. TZL, ZBJ)
 
 Sistemi en az yoracak şekilde çalışır:
   1) Arka plan görevi (services/scheduler.py) fiyatları düzenli aralıklarla çeker:
@@ -67,6 +69,25 @@ REFERENCE_PRICES: Dict[str, Tuple[str, str, str, float, float]] = {
 GRAM_GOLD = "GRAMALTIN"
 TROY_OUNCE_GRAMS = 31.1034768
 
+# Ziynet altın sikkeleri: 22 ayar (0,916 saflık). Fiyat = içerdiği has altın × gram altın.
+# Kuyumcu satış fiyatına eklenen işçilik farkı dahil değildir.
+GOLD_PURITY_22K = 0.916
+GOLD_COINS: Dict[str, Tuple[str, float]] = {
+    "CEYREKALTIN": ("Çeyrek Altın", 1.754),
+    "YARIMALTIN": ("Yarım Altın", 3.508),
+    "TAMALTIN": ("Tam Altın", 7.016),
+}
+DERIVED_SYMBOLS = {GRAM_GOLD, *GOLD_COINS}
+
+# TEFAS yatırım fonları: sistemde "KOD.FON" olarak tutulur (ABD hisseleriyle karışmasın diye)
+FUND_SUFFIX = ".FON"
+KNOWN_FUNDS: Dict[str, str] = {
+    "TZL.FON": "Ziraat Portföy Para Piyasası (TL) Fonu",
+    "ZBJ.FON": "Ziraat Portföy Başak Para Piyasası (TL) Fonu",
+}
+TEFAS_URL = "https://www.tefas.gov.tr/api/funds/fonFiyatBilgiGetir"
+FUND_REFRESH_SECONDS = 30 * 60   # fon fiyatı günde bir kez açıklanır; yarım saatte bir bakmak yeterli
+
 CRYPTO_BASES = {"BTC", "ETH", "SOL", "AVAX", "BNB", "XRP", "DOGE", "ADA", "DOT", "TRX", "LINK", "LTC"}
 CRYPTO_NAMES = {k: v[0] for k, v in REFERENCE_PRICES.items() if v[1] == "CRYPTO"}
 
@@ -74,8 +95,9 @@ CRYPTO_NAMES = {k: v[0] for k, v in REFERENCE_PRICES.items() if v[1] == "CRYPTO"
 TICKER_SYMBOLS = [
     "BTCUSDT", "ETHUSDT", "SOLUSDT", "AVAXUSDT", "BNBUSDT",
     "USDTRY=X", "EURTRY=X", "GBPTRY=X", "EURUSD=X",
-    GRAM_GOLD, "GC=F", "SI=F", "CL=F",
+    GRAM_GOLD, "CEYREKALTIN", "YARIMALTIN", "TAMALTIN", "GC=F", "SI=F", "CL=F",
     "AAPL", "MSFT", "NVDA", "TSLA", "THYAO.IS", "ASELS.IS", "EREGL.IS",
+    "TZL.FON", "ZBJ.FON",
 ]
 FX_SYMBOLS = {"USD": "USDTRY=X", "EUR": "EURTRY=X", "GBP": "GBPTRY=X"}
 
@@ -83,13 +105,14 @@ BINANCE_HOSTS = ["https://api.binance.com", "https://data-api.binance.vision"]
 YAHOO_HOSTS = ["https://query1.finance.yahoo.com", "https://query2.finance.yahoo.com"]
 _HTTP_HEADERS = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) PocketPulse/3.0"}
 _NETWORK_ERRORS = (requests.exceptions.ConnectionError, requests.exceptions.Timeout)
-LIVE_SOURCES = {"BINANCE", "YAHOO_FINANCE"}
+LIVE_SOURCES = {"BINANCE", "YAHOO_FINANCE", "TEFAS"}
 
 # ------------------------------------------------------------ Bellek durumu
 _LOCK = threading.RLock()
 _PRICES: Dict[str, Dict[str, Any]] = {}       # sembol → fiyat (+ "_ts": alınma zamanı, epoch)
 _ON_DEMAND: Set[str] = set()                  # kullanıcıların sorguladığı ek semboller
 _NOT_FOUND: Dict[str, float] = {}              # bulunamayan semboller (60 sn tekrar denenmez)
+_FUND_FETCHED: Dict[str, float] = {}           # fon → son TEFAS sorgu zamanı
 _SOURCE_DOWN_UNTIL: Dict[str, float] = {}
 STATUS: Dict[str, Any] = {"last_fast_refresh": None, "last_slow_refresh": None}
 
@@ -114,6 +137,11 @@ ALIASES: Dict[str, str] = {
     "sterlin": "GBPTRY=X", "ingilizsterlini": "GBPTRY=X", "pound": "GBPTRY=X", "gbp": "GBPTRY=X", "gbptry": "GBPTRY=X",
     "parite": "EURUSD=X", "eurusd": "EURUSD=X",
     "altin": GRAM_GOLD, "gramaltin": GRAM_GOLD, "gram": GRAM_GOLD,
+    "ceyrek": "CEYREKALTIN", "ceyrekaltin": "CEYREKALTIN", "yarim": "YARIMALTIN", "yarimaltin": "YARIMALTIN",
+    "tam": "TAMALTIN", "tamaltin": "TAMALTIN", "tamlik": "TAMALTIN",
+    "tzl": "TZL.FON", "zbj": "ZBJ.FON", "basak": "ZBJ.FON", "ziraatbasak": "ZBJ.FON",
+    "basakparapiyasasi": "ZBJ.FON", "ziraatbasakparapiyasasifonu": "ZBJ.FON",
+    "ziraatparapiyasasi": "TZL.FON", "ziraatparapiyasasifonu": "TZL.FON", "parapiyasasifonu": "TZL.FON",
     "onsaltin": "GC=F", "ons": "GC=F", "gold": "GC=F", "xau": "GC=F",
     "gumus": "SI=F", "silver": "SI=F", "petrol": "CL=F", "hampetrol": "CL=F", "brent": "CL=F", "oil": "CL=F",
     "bitcoin": "BTCUSDT", "ethereum": "ETHUSDT", "eter": "ETHUSDT", "solana": "SOLUSDT", "avalanche": "AVAXUSDT",
@@ -135,6 +163,8 @@ def normalize_symbol(symbol: str) -> str:
     s = symbol.strip().upper().replace(" ", "")
     if s in {"GRAMALTIN", "GRAMALTİN", "GRAM-ALTIN", "GRAM-ALTİN", "XAUTRYG", "GAU"}:
         return GRAM_GOLD
+    if s.endswith(FUND_SUFFIX) and 3 <= len(s) - len(FUND_SUFFIX) <= 5:
+        return s
     if s in CRYPTO_BASES:
         return f"{s}USDT"
     if "/" in s or ("-" in s and s.replace("-", "").endswith("USDT")):
@@ -148,6 +178,15 @@ def _looks_like_bist(symbol: str) -> bool:
 
 def is_crypto(symbol: str) -> bool:
     return symbol.endswith("USDT")
+
+
+def is_fund(symbol: str) -> bool:
+    return symbol.endswith(FUND_SUFFIX)
+
+
+def _looks_like_fund_code(symbol: str) -> bool:
+    """TEFAS fon kodları 3 karakterdir (ör. TZL, ZBJ, AFT)."""
+    return len(symbol) == 3 and symbol.isalnum() and symbol.upper() not in CRYPTO_BASES
 
 
 def _source_available(source: str) -> bool:
@@ -165,7 +204,8 @@ def _view(q: Dict[str, Any]) -> Dict[str, Any]:
     """Bellekteki kaydı API yanıtına dönüştürür (canlılık bilgisi eklenir)."""
     ts = q.get("_ts", time.time())
     out = {k: v for k, v in q.items() if not k.startswith("_")}
-    out["is_live"] = q.get("source") in LIVE_SOURCES and (time.time() - ts) <= MARKET_STALE_AFTER_SECONDS
+    stale_after = FUND_REFRESH_SECONDS + MARKET_STALE_AFTER_SECONDS if q.get("source") == "TEFAS" else MARKET_STALE_AFTER_SECONDS
+    out["is_live"] = q.get("source") in LIVE_SOURCES and (time.time() - ts) <= stale_after
     out["updated_at"] = _iso(ts)
     return out
 
@@ -293,7 +333,85 @@ def fetch_yahoo(symbol: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _tefas_rows(code: str, months: int) -> Optional[List[Dict[str, Any]]]:
+    """TEFAS'tan bir fonun günlük fiyatları (eskiden yeniye). Ulaşılamazsa None, fon yoksa []."""
+    if not _source_available("TEFAS"):
+        return None
+    try:
+        res = requests.post(TEFAS_URL, json={"fonKodu": code.upper(), "dil": "TR", "periyod": months},
+                            headers={**_HTTP_HEADERS, "Accept": "application/json, text/plain, */*",
+                                     "Origin": "https://www.tefas.gov.tr", "Referer": "https://www.tefas.gov.tr/"},
+                            timeout=MARKET_HTTP_TIMEOUT + 4)
+    except _NETWORK_ERRORS:
+        _mark_source_down("TEFAS")
+        return None
+    if res.status_code != 200:
+        if res.status_code >= 500 or res.status_code in (403, 429):
+            _mark_source_down("TEFAS")
+            return None
+        return []
+    try:
+        body = res.json()
+    except ValueError:
+        return None
+    rows = []
+    for r in (body.get("resultList") if isinstance(body, dict) else None) or []:
+        try:
+            day = str(r.get("tarih"))[:10]
+            datetime.strptime(day, "%Y-%m-%d")
+            fiyat = float(r.get("fiyat"))
+            if fiyat > 0:
+                rows.append({"date": day, "price": fiyat, "name": r.get("fonUnvan") or ""})
+        except (TypeError, ValueError):
+            continue
+    rows.sort(key=lambda x: x["date"])
+    return rows
+
+
+def _tr_title(text: str) -> str:
+    """'ZİRAAT PORTFÖY PARA PİYASASI (TL) FONU' → 'Ziraat Portföy Para Piyasası (TL) Fonu' (Türkçe harf kuralıyla)."""
+    def low(w: str) -> str:
+        return w.replace("I", "ı").replace("İ", "i").lower()
+
+    def cap(w: str) -> str:
+        if (w.startswith("(") and w.endswith(")")) or w in {"BIST", "ABD", "KYD", "ESG", "TL", "USD", "EUR", "BYF"}:
+            return w  # (TL), BIST gibi kısaltmalar olduğu gibi kalır
+        w = low(w)
+        if not w:
+            return w
+        first = {"i": "İ", "ı": "I"}.get(w[0], w[0].upper())
+        return first + w[1:]
+
+    return " ".join(cap(w) for w in text.split())
+
+
+def fetch_tefas(symbol: str) -> Optional[Dict[str, Any]]:
+    """Bir fonun son açıklanan fiyatı ve bir önceki güne göre değişimi."""
+    code = symbol[: -len(FUND_SUFFIX)] if is_fund(symbol) else symbol
+    rows = _tefas_rows(code, 1)
+    _FUND_FETCHED[f"{code.upper()}{FUND_SUFFIX}"] = time.time()
+    if not rows:
+        return None
+    last = rows[-1]
+    prev = rows[-2]["price"] if len(rows) >= 2 else last["price"]
+    price = last["price"]
+    sym = f"{code.upper()}{FUND_SUFFIX}"
+    title = str(last["name"]).strip()
+    return {
+        "symbol": sym,
+        "name": KNOWN_FUNDS.get(sym) or (_tr_title(title) if title.isupper() else title) or code.upper(),
+        "asset_type": "FUND", "currency": "TRY",
+        "price": round(price, 6),
+        "change_24h": round((price - prev) / prev * 100.0, 4) if prev else 0.0,
+        "change_amount": round(price - prev, 6),
+        "high_24h": round(price, 6), "low_24h": round(price, 6),
+        "source": "TEFAS", "price_date": last["date"],
+    }
+
+
 def fetch_live(symbol: str) -> Optional[Dict[str, Any]]:
+    if is_fund(symbol):
+        return fetch_tefas(symbol)
     if is_crypto(symbol):
         rows = fetch_binance([symbol])
         return rows[0] if rows else None
@@ -389,6 +507,18 @@ def _gram_gold(allow_fetch: bool) -> Optional[Dict[str, Any]]:
     }
 
 
+def _gold_coin(symbol: str, allow_fetch: bool) -> Optional[Dict[str, Any]]:
+    gram = _gram_gold(allow_fetch)
+    if not gram:
+        return None
+    name, weight = GOLD_COINS[symbol]
+    factor = weight * GOLD_PURITY_22K
+    price = gram["price"] * factor
+    return dict(gram, symbol=symbol, name=name, price=round(price, 2),
+                change_amount=round(gram["change_amount"] * factor, 2),
+                high_24h=round(price, 2), low_24h=round(price, 2))
+
+
 # ================================================================ Genel arayüz
 def get_quote(symbol: str, allow_fetch: bool = True) -> Optional[Dict[str, Any]]:
     """
@@ -400,6 +530,8 @@ def get_quote(symbol: str, allow_fetch: bool = True) -> Optional[Dict[str, Any]]
         return None
     if sym == GRAM_GOLD:
         return _gram_gold(allow_fetch)
+    if sym in GOLD_COINS:
+        return _gold_coin(sym, allow_fetch)
 
     with _LOCK:
         cached = _PRICES.get(sym)
@@ -411,6 +543,16 @@ def get_quote(symbol: str, allow_fetch: bool = True) -> Optional[Dict[str, Any]]
         if live is None and _looks_like_bist(sym):
             # "THYAO" gibi uzantısız yazılan kodlar Borsa İstanbul'da da aranır
             live = fetch_live(f"{sym}.IS")
+            if live:
+                sym = live["symbol"]
+        if live is None and _looks_like_fund_code(sym):
+            # "AFT" gibi 3 harfli kodlar TEFAS fonu olarak da aranır
+            fund = f"{sym}{FUND_SUFFIX}"
+            with _LOCK:
+                cached = _PRICES.get(fund)
+            if cached:
+                return _view(cached)
+            live = fetch_tefas(fund)
             if live:
                 sym = live["symbol"]
         if live:
@@ -440,6 +582,8 @@ def search(query: str, limit: int = 8) -> List[Dict[str, Any]]:
         return []
     names = {sym: _fold(REFERENCE_PRICES[sym][0]) if sym in REFERENCE_PRICES else "" for sym in TICKER_SYMBOLS}
     names[GRAM_GOLD] = "gramaltin"
+    names.update({sym: _fold(GOLD_COINS[sym][0]) for sym in GOLD_COINS})
+    names.update({sym: _fold(KNOWN_FUNDS[sym]) for sym in KNOWN_FUNDS})
     alias_hits = {target for key, target in ALIASES.items() if key.startswith(q) or (len(q) >= 3 and q in key)}
     found: List[str] = []
     for sym in TICKER_SYMBOLS:
@@ -467,7 +611,7 @@ def tracked_symbols() -> Set[str]:
     from backend.app import models
     from backend.app.database import SessionLocal
 
-    symbols = {s for s in TICKER_SYMBOLS if s != GRAM_GOLD} | set(FX_SYMBOLS.values()) | {"GC=F"}
+    symbols = {s for s in TICKER_SYMBOLS if s not in DERIVED_SYMBOLS} | set(FX_SYMBOLS.values()) | {"GC=F"}
     try:
         with SessionLocal() as db:
             symbols |= {row[0] for row in db.query(models.Asset.symbol).distinct().all()}
@@ -476,8 +620,7 @@ def tracked_symbols() -> Set[str]:
     except Exception:
         pass
     symbols |= set(list(_ON_DEMAND)[:200])
-    symbols.discard(GRAM_GOLD)
-    return symbols
+    return symbols - DERIVED_SYMBOLS
 
 
 def refresh_crypto() -> int:
@@ -490,10 +633,14 @@ def refresh_crypto() -> int:
 
 
 def refresh_others() -> int:
-    """Döviz, emtia ve hisse fiyatlarını Yahoo Finance'ten (4 paralel bağlantıyla) yeniler."""
-    symbols = sorted(s for s in tracked_symbols() if not is_crypto(s))
+    """Döviz, emtia ve hisse fiyatlarını Yahoo Finance'ten (4 paralel bağlantıyla), fonları TEFAS'tan yeniler."""
+    tracked = tracked_symbols()
+    symbols = sorted(s for s in tracked if not is_crypto(s) and not is_fund(s))
+    now = time.time()
+    funds = sorted(s for s in tracked if is_fund(s) and now - _FUND_FETCHED.get(s, 0) >= FUND_REFRESH_SECONDS)
     with ThreadPoolExecutor(max_workers=4) as pool:
         quotes = [q for q in pool.map(fetch_yahoo, symbols) if q]
+        quotes += [q for q in pool.map(fetch_tefas, funds) if q]
     count = _store(quotes)
     if count:
         STATUS["last_slow_refresh"] = _iso(time.time())
@@ -514,6 +661,7 @@ def market_status() -> Dict[str, Any]:
         "sources": {
             "BINANCE": "up" if _source_available("BINANCE") else "down",
             "YAHOO_FINANCE": "up" if _source_available("YAHOO") else "down",
+            "TEFAS": "up" if _source_available("TEFAS") else "down",
         },
     }
 
@@ -546,5 +694,6 @@ def reset_state_for_tests() -> None:
         _PRICES.clear()
     _ON_DEMAND.clear()
     _NOT_FOUND.clear()
+    _FUND_FETCHED.clear()
     _SOURCE_DOWN_UNTIL.clear()
     STATUS.update(last_fast_refresh=None, last_slow_refresh=None)

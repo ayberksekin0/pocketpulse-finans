@@ -7,6 +7,8 @@ Kaynaklar (API anahtarı gerektirmez):
   • Kripto  → Binance /api/v3/klines
   • Diğer   → Yahoo Finance /v8/finance/chart (range + interval)
   • Gram altın → ons altın × USD/TRY ÷ 31,1035 (iki seri zamana göre eşleştirilir)
+  • Çeyrek / yarım / tam altın → gram altın serisi × sikkedeki has altın
+  • Yatırım fonları → TEFAS (günlük fiyat; 1 gün / 1 hafta seçilse de günlük noktalar gelir)
 
 Sistemi yormamak için:
   • Her (sembol, aralık) sonucu bellekte önbelleklenir; süre aralığa göre değişir
@@ -122,7 +124,32 @@ def _combine_gram_gold(ounce: List[Point], usd: List[Point]) -> List[Point]:
     return out
 
 
+# TEFAS yalnızca belirli geriye bakış sürelerini (ay) kabul eder: 1, 3, 6, 12, 36, 60
+_TEFAS_MONTHS = {"1d": 1, "1w": 1, "1m": 1, "1y": 12, "2y": 36}
+_RANGE_DAYS = {"1d": 10, "1w": 8, "1m": 31, "1y": 366, "2y": 731}
+
+
+def _fetch_tefas(symbol: str, rng: str) -> List[Point]:
+    from datetime import datetime as _dt
+
+    code = symbol[: -len(market.FUND_SUFFIX)]
+    rows = market._tefas_rows(code, _TEFAS_MONTHS[rng]) or []
+    # Fon fiyatı günde bir açıklanır: 1 günlük grafikte son 10 günün kapanışları gösterilir
+    cutoff = time.time() - _RANGE_DAYS[rng] * 86_400
+    out: List[Point] = []
+    for r in rows:
+        ts = _dt.strptime(r["date"], "%Y-%m-%d").replace(hour=18).timestamp()
+        if ts >= cutoff:
+            out.append((int(ts * 1000), r["price"]))
+    return out
+
+
 def _fetch(symbol: str, rng: str) -> List[Point]:
+    if symbol in market.GOLD_COINS:
+        factor = market.GOLD_COINS[symbol][1] * market.GOLD_PURITY_22K
+        return [(t, round(p * factor, 2)) for t, p in (get_series(market.GRAM_GOLD, rng) or [])]
+    if market.is_fund(symbol):
+        return _fetch_tefas(symbol, rng)
     if symbol == market.GRAM_GOLD:
         return _combine_gram_gold(get_series("GC=F", rng) or [], get_series("USDTRY=X", rng) or [])
     return _fetch_binance(symbol, rng) if market.is_crypto(symbol) else _fetch_yahoo(symbol, rng)
@@ -170,10 +197,11 @@ def downsample(values: List[float], n: int) -> List[float]:
 
 def refresh_sparklines() -> int:
     """Piyasa ekranındaki tüm sembollerin 1 günlük mini grafiklerini yeniler (arka plan görevi)."""
-    symbols = [s for s in market.TICKER_SYMBOLS if s != market.GRAM_GOLD]
+    symbols = [s for s in market.TICKER_SYMBOLS if s not in market.DERIVED_SYMBOLS]
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(lambda s: (s, get_series(s, SPARK_RANGE)), symbols))
-    results.append((market.GRAM_GOLD, get_series(market.GRAM_GOLD, SPARK_RANGE)))
+    # türetilenler en son: kaynak serileri önbellekte hazır olur
+    results += [(s, get_series(s, SPARK_RANGE)) for s in [market.GRAM_GOLD, *market.GOLD_COINS]]
     count = 0
     with _LOCK:
         for sym, pts in results:
